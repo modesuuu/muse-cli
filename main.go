@@ -2,7 +2,9 @@
 // One JSON object on stdout per call: {"ok":bool,"command":string,"output":...,"error":string}
 // No GUI, no background service, no network listener. Runs once per invocation.
 // Safety: only operates inside the user's dev folders; git passthrough is
-// read-only; deploy copies via temp file + atomic rename.
+// read-only (the separate commit command stages only what its explicit
+// flags name, never pushes, never amends); deploy copies via temp file +
+// atomic rename.
 package main
 
 import (
@@ -29,6 +31,7 @@ var allowedRoots = []string{
 	`C:\Users\Raka Alfarezi\Documents\dev_learn`,
 	`D:\cli-muse`,
 	`D:\dev_learn_D`,
+	`D:\program`,
 }
 
 type result struct {
@@ -574,8 +577,158 @@ func cmdDiff(project string) {
 	})
 }
 
-func usage() {
-	fmt.Fprintln(os.Stderr, `muse-cli v`+version+` — Muse's laptop CLI (JSON on stdout)
+// Commit identity: commits land under the user's own GitHub account so
+// they count on his profile. Fixed, not flag-configurable.
+const (
+	commitAuthorName  = "modesuuu"
+	commitAuthorEmail = "rakaalfarezi1@gmail.com"
+)
+
+// validRelPath reports whether p is a safe repo-relative path for staging:
+// relative, no ".." escape, no leading dash (would parse as a git flag).
+func validRelPath(p string) bool {
+	if p == "" || filepath.IsAbs(p) || strings.HasPrefix(p, "-") {
+		return false
+	}
+	clean := filepath.Clean(p)
+	return clean != ".." && !strings.HasPrefix(clean, ".."+string(filepath.Separator))
+}
+
+// cmdCommit stages exactly what the flags name, then commits. Staging is
+// never implicit: --all runs "git add -A" (tracked + untracked, ignored
+// files stay out), each --path stages one repo-relative path, and each
+// --force-path stages one repo-relative path with "git add -f" so a
+// gitignored file can be included deliberately. No push, no amend.
+func cmdCommit(args []string) {
+	// Strict sequential parse: unknown flags are refused, and a flag value
+	// that happens to read "--all" is never mistaken for the flag itself.
+	project, message := "", ""
+	all := false
+	paths, forcePaths := []string{}, []string{}
+	for i := 0; i < len(args); i++ {
+		name, value, hasValue := args[i], "", false
+		if eq := strings.Index(args[i], "="); strings.HasPrefix(args[i], "--") && eq > 2 {
+			name, value, hasValue = args[i][:eq], args[i][eq+1:], true
+		}
+		next := func() string {
+			if hasValue {
+				return value
+			}
+			if i+1 >= len(args) {
+				fail("commit", name+" requires a value")
+			}
+			i++
+			return args[i]
+		}
+		switch name {
+		case "--project":
+			project = next()
+		case "--message":
+			message = next()
+		case "--all":
+			if hasValue {
+				fail("commit", "--all takes no value")
+			}
+			all = true
+		case "--path":
+			paths = append(paths, next())
+		case "--force-path":
+			forcePaths = append(forcePaths, next())
+		default:
+			fail("commit", "unknown flag: "+args[i])
+		}
+	}
+	if project == "" {
+		fail("commit", "--project is required")
+	}
+	if !insideAllowed(project) {
+		fail("commit", "project is outside the allowed dev folders")
+	}
+	if strings.TrimSpace(message) == "" {
+		fail("commit", "--message is required")
+	}
+	if len(message) > 2000 {
+		fail("commit", "--message is longer than 2000 chars")
+	}
+	if !all && len(paths) == 0 && len(forcePaths) == 0 {
+		fail("commit", "nothing to stage: pass --all, --path <relative-path>, and/or --force-path <relative-path> (ignored files)")
+	}
+	for _, p := range append(append([]string{}, paths...), forcePaths...) {
+		if !validRelPath(p) {
+			fail("commit", "--path/--force-path must be repo-relative, no .., no leading dash: "+p)
+		}
+	}
+	if info, err := os.Stat(project); err != nil || !info.IsDir() {
+		fail("commit", "project is not an existing directory")
+	}
+	// Operate at the repo top level so relative paths mean the same thing
+	// no matter which subfolder --project points at.
+	top, topCode, topErr := runCmd(project, "git", 30*time.Second, "rev-parse", "--show-toplevel")
+	if topErr != nil || topCode != 0 {
+		fail("commit", "not a git repository: "+strings.TrimSpace(top))
+	}
+	repo := strings.TrimSpace(top)
+	if !insideAllowed(repo) {
+		fail("commit", "repository root is outside the allowed dev folders: "+repo)
+	}
+	branch, _, _ := runCmd(repo, "git", 30*time.Second, "branch", "--show-current")
+	branch = strings.TrimSpace(branch)
+
+	stage := func(args ...string) {
+		out, code, err := runCmd(repo, "git", 120*time.Second, args...)
+		if err != nil || code != 0 {
+			fail("commit", fmt.Sprintf("git %s exited %d: %s", strings.Join(args, " "), code, strings.TrimSpace(out)))
+		}
+	}
+	if all {
+		stage("add", "-A")
+	}
+	for _, p := range paths {
+		stage("add", "--", p)
+	}
+	for _, p := range forcePaths {
+		stage("add", "-f", "--", p)
+	}
+
+	staged, _, _ := runCmd(repo, "git", 30*time.Second, "diff", "--cached", "--name-status")
+	staged = strings.TrimSpace(staged)
+	if staged == "" {
+		status, _, _ := runCmd(repo, "git", 30*time.Second, "status", "--porcelain")
+		emit(result{OK: false, Command: "commit", Output: map[string]interface{}{
+			"project": repo, "branch": branch, "status": strings.TrimSpace(status),
+		}, Error: "nothing staged, no commit created"})
+		os.Exit(1)
+	}
+
+	commitOut, commitCode, commitErr := runCmd(repo, "git", 120*time.Second,
+		"-c", "user.name="+commitAuthorName,
+		"-c", "user.email="+commitAuthorEmail,
+		"commit", "-m", message)
+	if commitErr != nil || commitCode != 0 {
+		fail("commit", fmt.Sprintf("git commit exited %d: %s", commitCode, strings.TrimSpace(commitOut)))
+	}
+	hash, _, _ := runCmd(repo, "git", 30*time.Second, "rev-parse", "HEAD")
+	short, _, _ := runCmd(repo, "git", 30*time.Second, "rev-parse", "--short", "HEAD")
+	author, _, _ := runCmd(repo, "git", 30*time.Second, "log", "-1", "--format=%an <%ae>")
+	files, _, _ := runCmd(repo, "git", 30*time.Second, "diff-tree", "--root", "--no-commit-id", "--name-status", "-r", "HEAD")
+	status, _, _ := runCmd(repo, "git", 30*time.Second, "status", "--porcelain")
+	ok("commit", map[string]interface{}{
+		"project":   repo,
+		"branch":    branch,
+		"hash":      strings.TrimSpace(hash),
+		"shortHash": strings.TrimSpace(short),
+		"message":   message,
+		"author":    strings.TrimSpace(author),
+		"files":     strings.TrimSpace(files),
+		"status":    strings.TrimSpace(status),
+		"pushed":    false,
+	})
+}
+
+// fullUsage is the top-level help text, shared by --help/-h/help (stdout,
+// exit 0) and by the no-args / unknown-command error path (stderr, exit 2).
+func fullUsage() string {
+	return `muse-cli v` + version + ` — Muse's laptop CLI (JSON on stdout)
 Usage:
   muse-cli version
   muse-cli status --project <path>
@@ -587,7 +740,130 @@ Usage:
   muse-cli hash --path <file>
   muse-cli search --project <path> --query <text> [--ignore-case] [--limit N]
   muse-cli write --path <file> [--content <base64> | --src <file> | stdin]
-  muse-cli diff --project <path>`)
+  muse-cli diff --project <path>
+  muse-cli commit --project <path> --message <text> [--all] [--path <relative-path>...] [--force-path <relative-path>...]
+  muse-cli --help | -h | help [command]
+
+Run "muse-cli <command> --help" for one command's flags and limits.
+Real commands print one JSON object on stdout:
+  {"ok":bool,"command":string,"output":...,"error":string}
+Only operates inside: C:\Users\Raka Alfarezi\Documents\dev_learn,
+D:\cli-muse, D:\dev_learn_D, D:\program. Paths outside are refused.`
+}
+
+// commandHelp is the per-command help for "muse-cli <command> --help".
+// Keep these accurate to the implementation above; subagents read them
+// instead of main.go.
+var commandHelp = map[string]string{
+	"version": `muse-cli version
+Print the muse-cli version, Go runtime version, and OS/arch as JSON.`,
+	"status": `muse-cli status --project <path>
+Git snapshot of a project: current branch, "git status --porcelain",
+and the last 3 commits ("git log --oneline -3"). --project is required
+and must be inside the allowed dev folders.`,
+	"check": `muse-cli check --project <path>
+Run "npm run build" in the project (300s timeout); returns the build
+exit code and the last 40 lines of output. If the project uses Astro
+AND @astrojs/check is installed locally, also runs "npx astro check"
+(180s timeout); otherwise astro check is reported as skipped (it would
+hang on an interactive install prompt). Exits 1 if the build fails.`,
+	"deploy": `muse-cli deploy --project <path> --src <file> --dst <relative-path>
+Copy --src (a file already on the laptop, inside the allowed folders)
+to <project>/<dst> via a ".new" temp file + atomic rename, then verify
+the byte size matches. --dst must be relative, with no "..". Never
+overwrites a live file directly.`,
+	"read": `muse-cli read --path <file> [--lines N]
+Return a file's content as JSON (path, bytes, content). Refuses files
+larger than 1 MB. --lines N returns only the first N lines.`,
+	"git": `muse-cli git --project <path> <status|branch|log|diff|show|rev-parse|remote> [args...]
+Read-only git passthrough in the project (60s timeout). Only status,
+branch, log, diff, show, rev-parse and remote are allowed — push and
+every other subcommand are refused, as are --hard, -f, --force and
+--upload-pack flags. Extra args are passed through to git.`,
+	"code": `muse-cli code --path <file-or-folder>
+Open a file or folder in VS Code ("code" must be on PATH). Launches
+detached and returns immediately.`,
+	"hash": `muse-cli hash --path <file>
+Return a file's SHA-256, byte size and modification time (RFC 3339),
+so a caller can skip re-reading a file whose hash has not changed.
+Refuses directories.`,
+	"search": `muse-cli search --project <path> --query <text> [--ignore-case] [--limit N]
+Substring search over the project's text files. Skips node_modules,
+.git, dist and .next directories, binary files (NUL byte in the first
+8 KB) and files over 1 MB. --limit defaults to 100 matches, max 1000;
+match line text is capped at 500 chars and total output is capped so
+the JSON reply stays under 1 MB ("truncated": true when capped).
+Returns file (relative, forward slashes), line number and line text.`,
+	"write": `muse-cli write --path <file> [--content <base64> | --src <file> | stdin]
+Write a file directly via a ".new" temp file + atomic rename, verify
+the byte size, and return the SHA-256. Content sources, pick one:
+  --content <base64>  base64-encoded content (mind the ~32 KB Windows
+                      command-line limit; use stdin for large files)
+  --src <file>        a file already on the laptop, inside the allowed
+                      folders
+  stdin               RAW bytes piped on stdin — NOT base64; piping
+                      base64 text writes that text literally
+Refuses content over 1 MB, empty stdin, directories, and paths outside
+the allowed folders. Parent directories are created as needed.`,
+	"diff": `muse-cli diff --project <path>
+Return "git diff --stat" plus the full "git diff" of the project,
+truncated at ~200 KB with a "truncated" flag.`,
+	"commit": `muse-cli commit --project <path> --message <text> [--all] [--path <relative-path>...] [--force-path <relative-path>...]
+Stage exactly what the flags name, then commit. Staging is never
+implicit; at least one staging flag is required:
+  --all                    "git add -A": tracked + untracked changes,
+                           gitignored files stay out
+  --path <relative-path>   stage one repo-relative path; repeatable
+  --force-path <relative-path>
+                           stage one repo-relative path with "git add -f",
+                           for deliberately including a gitignored file;
+                           repeatable
+Paths must be repo-relative with no "..". The commit author/committer
+is fixed to modesuuu <rakaalfarezi1@gmail.com> so commits count on the
+user's GitHub profile. Never pushes, never amends. If nothing ends up
+staged, exits 1 with the porcelain status and creates no commit.
+On success returns branch, full + short hash, author, the committed
+files (name-status), and the remaining porcelain status.`,
+}
+
+// wantsHelp reports whether args ask for help: a bare --help or -h that is
+// not the value of a preceding flag (so search --query --help still searches).
+func wantsHelp(args []string) bool {
+	valueFlags := map[string]bool{
+		"--project": true, "--src": true, "--dst": true, "--path": true,
+		"--lines": true, "--query": true, "--limit": true, "--content": true,
+		"--message": true, "--force-path": true,
+	}
+	for i := 0; i < len(args); i++ {
+		if valueFlags[args[i]] {
+			i++ // skip this flag's value
+			continue
+		}
+		if args[i] == "--help" || args[i] == "-h" {
+			return true
+		}
+	}
+	return false
+}
+
+// printHelp prints top-level help (cmd == "") or one command's help to
+// stdout and exits 0. An unknown command name is an error: stderr, exit 2.
+func printHelp(cmd string) {
+	if cmd == "" {
+		fmt.Println(fullUsage())
+		return
+	}
+	if text, ok := commandHelp[cmd]; ok {
+		fmt.Println(text)
+		return
+	}
+	fmt.Fprintf(os.Stderr, "unknown command: %s\n", cmd)
+	fmt.Fprintln(os.Stderr, fullUsage())
+	os.Exit(2)
+}
+
+func usage() {
+	fmt.Fprintln(os.Stderr, fullUsage())
 	os.Exit(2)
 }
 
@@ -625,6 +901,24 @@ func flagInt(args []string, name string, def int) int {
 func main() {
 	if len(os.Args) < 2 {
 		usage()
+	}
+	// Help: --help / -h / help [command], and <command> --help / -h.
+	// Help goes to stdout with exit 0; it is not a JSON command.
+	switch os.Args[1] {
+	case "--help", "-h":
+		printHelp("")
+		return
+	case "help":
+		if len(os.Args) > 2 {
+			printHelp(os.Args[2])
+		} else {
+			printHelp("")
+		}
+		return
+	}
+	if _, known := commandHelp[os.Args[1]]; known && wantsHelp(os.Args[2:]) {
+		printHelp(os.Args[1])
+		return
 	}
 	switch os.Args[1] {
 	case "version":
@@ -667,6 +961,8 @@ func main() {
 	case "diff":
 		project, _ := flagVal(os.Args[2:], "--project")
 		cmdDiff(project)
+	case "commit":
+		cmdCommit(os.Args[2:])
 	default:
 		fmt.Fprintf(os.Stderr, "unknown command: %s\n", os.Args[1])
 		usage()
