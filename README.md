@@ -28,10 +28,15 @@ muse-cli was built for Muse, Meta's personal AI agent, and it is the tool
 Muse uses on the author's laptop every day.
 
 It is not a terminal coding agent like Claude Code. You do not sit in
-front of it typing prompts. The direction is reversed: your agent lives
+front of it typing prompts. The direction is reversed: your Muse lives
 somewhere else, and muse-cli is the set of hands it reaches your machine
-with. Nothing in it is Muse-specific though. Any agent that can SSH in
-and parse JSON can drive it, and the bundled skill teaches exactly that.
+with.
+
+For now, the only Muse that can use a given copy is its owner's own.
+Reaching the laptop takes the owner's private SSH access, and muse-cli
+opens no port of its own. If you run Muse too, install your own copy,
+point the roots at your folders, and your Muse gets the same hands. The
+bundled skill teaches it the route.
 
 ## Why
 
