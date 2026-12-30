@@ -25,9 +25,13 @@ An agent can parse every result, and a refusal comes back as a refusal,
 not as a half-executed action it has to guess about.
 
 muse-cli was built for Muse, Meta's personal AI agent, and it is the tool
-Muse uses on the author's laptop every day. Nothing in it is Muse-specific
-though. Any agent that can SSH in and parse JSON can drive it, and the
-bundled skill teaches exactly that.
+Muse uses on the author's laptop every day.
+
+It is not a terminal coding agent like Claude Code. You do not sit in
+front of it typing prompts. The direction is reversed: your agent lives
+somewhere else, and muse-cli is the set of hands it reaches your machine
+with. Nothing in it is Muse-specific though. Any agent that can SSH in
+and parse JSON can drive it, and the bundled skill teaches exactly that.
 
 ## Why
 
