@@ -2,6 +2,12 @@
 
 **Safe hands for an AI agent on your laptop.**
 
+[![Go](https://img.shields.io/badge/Go-1.21%2B-00ADD8?logo=go&logoColor=white)](https://go.dev)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![Platform](https://img.shields.io/badge/Platform-Windows-0078D6?logo=windows&logoColor=white)](#install)
+[![Agent skill](https://img.shields.io/badge/Agent%20skill-included-8A2BE2)](skills/muse-cli/SKILL.md)
+[![JSON contract](https://img.shields.io/badge/Output-one%20JSON%20object-333333)](#why)
+
 muse-cli is a small Go CLI that lets an AI agent work on your Windows
 machine over SSH — read, search, write, diff, hash, check, and commit
 code, and run programs like renders and builds — while refusing to touch
