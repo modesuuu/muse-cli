@@ -24,7 +24,7 @@ import (
 	"time"
 )
 
-const version = "0.1.0"
+const version = "0.2.0"
 
 // allowedRoots are the only trees muse-cli will touch.
 var allowedRoots = []string{
@@ -742,6 +742,11 @@ Usage:
   muse-cli write --path <file> [--content <base64> | --src <file> | stdin]
   muse-cli diff --project <path>
   muse-cli commit --project <path> --message <text> [--all] [--path <relative-path>...] [--force-path <relative-path>...]
+  muse-cli exec --cwd <dir> [--timeout <sec>] -- <program> [args...]
+  muse-cli run --name <name> --cwd <dir> -- <program> [args...]
+  muse-cli ps
+  muse-cli log --name <name> [--lines N]
+  muse-cli stop --name <name>
   muse-cli --help | -h | help [command]
 
 Run "muse-cli <command> --help" for one command's flags and limits.
@@ -824,6 +829,27 @@ user's GitHub profile. Never pushes, never amends. If nothing ends up
 staged, exits 1 with the porcelain status and creates no commit.
 On success returns branch, full + short hash, author, the committed
 files (name-status), and the remaining porcelain status.`,
+	"exec": `muse-cli exec --cwd <dir> [--timeout <sec>] -- <program> [args...]
+Run one program to completion inside an allowed root and return JSON:
+exitCode, timedOut, durationMs, stdout, stderr (each capped at the last
+256 KB, with stdoutTruncated/stderrTruncated flags). Default timeout
+120s, max 1800s. --cwd must sit inside an allowed root. A program given
+as a path must also sit inside an allowed root; a bare name (go, node,
+git) resolves through PATH. Arguments are an array, never a shell string.`,
+	"run": `muse-cli run --name <name> --cwd <dir> -- <program> [args...]
+Start a named background session (render, server) that survives the SSH
+call. Output goes to D:\\cli-muse\\sessions\\<name>.log. Returns name, pid,
+program, cwd, log path. Refuses if a session with that name is still
+alive. Same cwd/program rules as exec.`,
+	"ps": `muse-cli ps
+List background sessions started by run: name, pid, alive, program, args,
+cwd, started, stopped, log path.`,
+	"log": `muse-cli log --name <name> [--lines N]
+Tail a background session's log (default last 100 lines) plus whether it
+is still alive.`,
+	"stop": `muse-cli stop --name <name>
+Kill a background session's whole process tree (taskkill /T /F) and mark
+it stopped. Returns wasAlive and whether the pid is gone.`,
 }
 
 // wantsHelp reports whether args ask for help: a bare --help or -h that is
@@ -832,7 +858,8 @@ func wantsHelp(args []string) bool {
 	valueFlags := map[string]bool{
 		"--project": true, "--src": true, "--dst": true, "--path": true,
 		"--lines": true, "--query": true, "--limit": true, "--content": true,
-		"--message": true, "--force-path": true,
+		"--message": true, "--force-path": true, "--cwd": true,
+		"--name": true, "--timeout": true,
 	}
 	for i := 0; i < len(args); i++ {
 		if valueFlags[args[i]] {
@@ -916,7 +943,12 @@ func main() {
 		}
 		return
 	}
-	if _, known := commandHelp[os.Args[1]]; known && wantsHelp(os.Args[2:]) {
+	helpArgs := os.Args[2:]
+	if os.Args[1] == "exec" || os.Args[1] == "run" {
+		// A --help after "--" belongs to the program being run, not to us.
+		helpArgs, _ = splitDashDash(helpArgs)
+	}
+	if _, known := commandHelp[os.Args[1]]; known && wantsHelp(helpArgs) {
 		printHelp(os.Args[1])
 		return
 	}
@@ -963,6 +995,16 @@ func main() {
 		cmdDiff(project)
 	case "commit":
 		cmdCommit(os.Args[2:])
+	case "exec":
+		cmdExec(os.Args[2:])
+	case "run":
+		cmdRun(os.Args[2:])
+	case "ps":
+		cmdPs()
+	case "log":
+		cmdLog(os.Args[2:])
+	case "stop":
+		cmdStop(os.Args[2:])
 	default:
 		fmt.Fprintf(os.Stderr, "unknown command: %s\n", os.Args[1])
 		usage()
