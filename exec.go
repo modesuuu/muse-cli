@@ -31,7 +31,6 @@ const (
 	execDefaultTimeoutSec = 120
 	execMaxTimeoutSec     = 1800
 	execOutputCap         = 256 * 1024 // bytes kept per stream (tail)
-	sessionsDir           = `D:\cli-muse\sessions`
 )
 
 // tailBuffer keeps only the last cap bytes written to it.

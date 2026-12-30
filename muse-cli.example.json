@@ -1,0 +1,6 @@
+{
+  "roots": ["D:\\dev", "C:\\Users\\you\\projects"],
+  "gitName": "your-github-name",
+  "gitEmail": "you@example.com",
+  "sessionsDir": ""
+}

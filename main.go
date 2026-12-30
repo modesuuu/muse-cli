@@ -24,15 +24,10 @@ import (
 	"time"
 )
 
-const version = "0.2.0"
+const version = "0.3.0"
 
-// allowedRoots are the only trees muse-cli will touch.
-var allowedRoots = []string{
-	`C:\Users\Raka Alfarezi\Documents\dev_learn`,
-	`D:\cli-muse`,
-	`D:\dev_learn_D`,
-	`D:\program`,
-}
+// allowedRoots are the only trees muse-cli will touch. They come from
+// muse-cli.json (see config.go); empty means everything is refused.
 
 type result struct {
 	OK      bool        `json:"ok"`
@@ -107,10 +102,12 @@ func lastLines(s string, n int) string {
 }
 
 func cmdVersion() {
-	ok("version", map[string]string{
+	ok("version", map[string]interface{}{
 		"muse-cli": version,
 		"go":       runtime.Version(),
 		"os":       runtime.GOOS + "/" + runtime.GOARCH,
+		"config":   configPath,
+		"roots":    allowedRoots,
 	})
 }
 
@@ -577,12 +574,9 @@ func cmdDiff(project string) {
 	})
 }
 
-// Commit identity: commits land under the user's own GitHub account so
-// they count on his profile. Fixed, not flag-configurable.
-const (
-	commitAuthorName  = "modesuuu"
-	commitAuthorEmail = "rakaalfarezi1@gmail.com"
-)
+// Commit identity comes from muse-cli.json (gitName/gitEmail) so commits
+// land under the machine owner's GitHub account. Empty means the repo's
+// own git config decides.
 
 // validRelPath reports whether p is a safe repo-relative path for staging:
 // relative, no ".." escape, no leading dash (would parse as a git flag).
@@ -700,10 +694,15 @@ func cmdCommit(args []string) {
 		os.Exit(1)
 	}
 
-	commitOut, commitCode, commitErr := runCmd(repo, "git", 120*time.Second,
-		"-c", "user.name="+commitAuthorName,
-		"-c", "user.email="+commitAuthorEmail,
-		"commit", "-m", message)
+	commitArgs := []string{}
+	if cfg.GitName != "" {
+		commitArgs = append(commitArgs, "-c", "user.name="+cfg.GitName)
+	}
+	if cfg.GitEmail != "" {
+		commitArgs = append(commitArgs, "-c", "user.email="+cfg.GitEmail)
+	}
+	commitArgs = append(commitArgs, "commit", "-m", message)
+	commitOut, commitCode, commitErr := runCmd(repo, "git", 120*time.Second, commitArgs...)
 	if commitErr != nil || commitCode != 0 {
 		fail("commit", fmt.Sprintf("git commit exited %d: %s", commitCode, strings.TrimSpace(commitOut)))
 	}
@@ -752,8 +751,8 @@ Usage:
 Run "muse-cli <command> --help" for one command's flags and limits.
 Real commands print one JSON object on stdout:
   {"ok":bool,"command":string,"output":...,"error":string}
-Only operates inside: C:\Users\Raka Alfarezi\Documents\dev_learn,
-D:\cli-muse, D:\dev_learn_D, D:\program. Paths outside are refused.`
+Only operates inside the roots listed in muse-cli.json beside the
+binary (see README). Paths outside are refused.`
 }
 
 // commandHelp is the per-command help for "muse-cli <command> --help".
@@ -824,8 +823,8 @@ implicit; at least one staging flag is required:
                            for deliberately including a gitignored file;
                            repeatable
 Paths must be repo-relative with no "..". The commit author/committer
-is fixed to modesuuu <rakaalfarezi1@gmail.com> so commits count on the
-user's GitHub profile. Never pushes, never amends. If nothing ends up
+comes from muse-cli.json (gitName/gitEmail) so commits count on the
+owner's GitHub profile. Never pushes, never amends. If nothing ends up
 staged, exits 1 with the porcelain status and creates no commit.
 On success returns branch, full + short hash, author, the committed
 files (name-status), and the remaining porcelain status.`,
@@ -926,6 +925,7 @@ func flagInt(args []string, name string, def int) int {
 }
 
 func main() {
+	loadConfig()
 	if len(os.Args) < 2 {
 		usage()
 	}
