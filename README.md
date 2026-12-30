@@ -9,39 +9,39 @@
 [![JSON contract](https://img.shields.io/badge/Output-one%20JSON%20object-333333)](#why)
 
 muse-cli is a small Go CLI that lets an AI agent work on your Windows
-machine over SSH — read, search, write, diff, hash, check, and commit
-code, and run programs like renders and builds — while refusing to touch
-anything outside the folders you approve.
+machine over SSH. It reads, searches, writes, diffs, hashes, checks, and
+commits code. It runs programs too, renders and builds included. What it
+will not do is touch anything outside the folders you approve.
 
-It runs once per invocation. No GUI, no background service, no network
-listener. Every command prints exactly one JSON object on stdout:
+One invocation, one job, then it exits. No GUI, no background service, no
+network listener. Every command prints exactly one JSON object on stdout:
 
 ```json
 {"ok":true,"command":"version","output":{"muse-cli":"0.3.0", "...":"..."}}
 {"ok":false,"command":"read","error":"path outside allowed roots: ..."}
 ```
 
-That contract is the point: an agent can parse every result, and a refusal
-is explicit instead of a half-executed action.
+An agent can parse every result, and a refusal comes back as a refusal,
+not as a half-executed action it has to guess about.
 
 ## Why
 
-Giving an agent raw SSH means giving it your whole machine. muse-cli is
-the narrow door instead:
+Raw SSH hands an agent your whole machine. muse-cli is the narrow door.
 
-- **Allowed roots.** Only the folders listed in `muse-cli.json` exist as
-  far as muse-cli is concerned. Everything else is refused.
-- **No shell.** Programs run as an argument array. There is no shell
-  string to inject into.
-- **Atomic writes.** Files land via temp file + rename, hash-verified, so
-  a crashed transfer never leaves a half-written source file.
-- **Read-only git, explicit commits.** The git passthrough refuses push
-  and destructive commands. The commit command stages exactly what its
-  flags name — never a blanket `git add -A` over your work in progress —
-  and never pushes or amends.
-- **Background sessions.** Long renders and servers run as named sessions
-  that survive the SSH call, with logs you can tail and a stop that kills
-  the whole process tree.
+Only the folders in `muse-cli.json` exist as far as it is concerned;
+everything else gets refused. Programs run as an argument array, never a
+shell string, so there is nothing to inject into. Writes land via temp
+file and rename with the hash checked after, which means a crashed
+transfer cannot leave a half-written source file behind.
+
+Git is split in two on purpose. The passthrough is read-only and refuses
+push and destructive commands. Committing is its own command that stages
+exactly what its flags name. No blanket `git add -A` over your work in
+progress, no push, no amend.
+
+Long renders and servers run as named background sessions that survive
+the SSH call. Tail the log when you want, stop kills the whole process
+tree when you are done.
 
 ## Install
 
@@ -65,13 +65,13 @@ Then create `muse-cli.json` beside the binary (see
 }
 ```
 
-- `roots` — the only trees muse-cli will touch. Without a config file,
-  roots is empty and every file/exec command is refused; `version` and
-  `--help` still work so the tool can explain itself.
-- `gitName` / `gitEmail` — optional. When set, commits land under that
-  identity so they count on your GitHub profile. When empty, the repo's
-  own git config decides.
-- `sessionsDir` — where background session logs live. Defaults to a
+- `roots`: the only trees muse-cli will touch. No config file means empty
+  roots, and empty roots means every file and exec command is refused.
+  `version` and `--help` still work so the tool can explain itself.
+- `gitName` / `gitEmail`: optional. Set them and commits land under that
+  identity, counting on your GitHub profile. Leave them empty and the
+  repo's own git config decides.
+- `sessionsDir`: where background session logs live. Defaults to a
   `sessions` folder beside the binary.
 
 Config lookup order: `$MUSE_CLI_CONFIG`, `muse-cli.json` beside the
@@ -100,24 +100,25 @@ muse-cli code --path <file-or-folder>
 muse-cli <command> --help
 ```
 
-Notes that matter:
+A few limits worth knowing. `exec` caps stdout and stderr at the last
+256 KB each and says so with truncation flags; timeout defaults to 120 s
+and tops out at 1800 s. `--cwd` must sit inside an allowed root, and so
+must a program given as a path. A bare name like `go` or `node` resolves
+through PATH instead.
 
-- `exec` returns exitCode, timedOut, durationMs, and stdout/stderr capped
-  at the last 256 KB each, with truncation flags. Default timeout 120 s,
-  max 1800 s. `--cwd` must be inside an allowed root; a program given as
-  a path must be too, while a bare name (`go`, `node`, `git`) resolves
-  through PATH.
-- `run` starts a detached session that survives SSH disconnects — on
-  Windows that needs `CREATE_BREAKAWAY_FROM_JOB`, because the SSH
-  server's job object otherwise kills session children on disconnect.
-- `read` refuses files over 1 MB. `search` skips `node_modules`, `.git`,
-  `dist`, `.next`, binary files, and files over 1 MB, and caps output so
-  the JSON reply stays under 1 MB.
-- `write` content comes from `--content` (base64), `--src` (a file
-  already on the laptop, inside the roots), or stdin (raw bytes, not
-  base64). Refuses content over 1 MB.
-- Help prints to stdout and exits 0, so an agent can discover commands
-  from the CLI itself. Unknown commands print usage to stderr, exit 2.
+`run` needs one Windows trick to survive SSH disconnects:
+`CREATE_BREAKAWAY_FROM_JOB`. Without it the SSH server's job object kills
+session children the moment the connection drops. That one cost an
+evening to find.
+
+`read` refuses files over 1 MB. `search` skips `node_modules`, `.git`,
+`dist`, `.next`, binaries, and anything over 1 MB, and caps its output
+so the JSON reply stays under 1 MB. `write` takes `--content` (base64),
+`--src` (a file already on the machine, inside the roots), or stdin as
+raw bytes. Not base64. That distinction has bitten before.
+
+Help prints to stdout and exits 0, so an agent can discover commands from
+the CLI itself. Unknown commands print usage to stderr and exit 2.
 
 ## Agent skill
 
@@ -128,11 +129,11 @@ owner's manual edits safe. Copy it into your agent's skills directory.
 
 ## Story
 
-muse-cli exists because its author's AI assistant needed hands on a real
-laptop — building a student collaboration platform, driving Blender and
-video tools, compiling prototypes — without being handed the whole
-machine. Every command here earned its place from a real task, including
-the refusals.
+This started because my AI assistant needed hands on my laptop. It was
+building a student collaboration platform with me, driving Blender and
+video tools, compiling prototypes at midnight. Handing it raw SSH felt
+wrong, so it got a narrow door with rules instead. Every command here
+earned its place from a real task. So did every refusal.
 
 ## License
 
